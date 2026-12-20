@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Solitario Marciano · V5</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--w:clamp(40px,11vw,108px);--h:calc(var(--w)*1.39);--gap:clamp(4px,1.2vw,15px);--step:clamp(22px,4.3vw,34px);--hidden:clamp(12px,2.3vw,19px);--accent:#f7bd82;--cool:#76d9f0}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 67% 12%,#67322455,transparent 49%),linear-gradient(160deg,#20141e 0%,#100e19 45%,#100c13 100%);color:#f6ece2;font:15px system-ui,-apple-system,'Segoe UI',sans-serif;overflow-x:hidden}
+body:before{content:"";position:fixed;inset:0;background-image:radial-gradient(1px 1px at 19% 30%,#fff8,transparent),radial-gradient(1px 1px at 70% 14%,#fff9,transparent),radial-gradient(1px 1px at 83% 66%,#e7b79699,transparent),radial-gradient(1px 1px at 42% 83%,#fff7,transparent);background-size:269px 201px;pointer-events:none}
+body:after{content:"";position:fixed;z-index:-1;width:630px;height:630px;right:-260px;top:-280px;border-radius:50%;background:radial-gradient(circle at 28% 55%,#f0a47f 0,#a75c46 35%,#68362f 57%,#2a1a24 72%);box-shadow:0 0 100px #ab562d55;opacity:.5;pointer-events:none}
+main{position:relative;width:max-content;max-width:100%;margin:auto;padding:clamp(9px,2.5vw,26px) 0 22px}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-bottom:17px}
+.kicker{text-transform:uppercase;letter-spacing:.21em;font-size:10px;font-weight:700;color:#edaa83}
+h1{font-size:clamp(22px,5vw,37px);letter-spacing:-.045em;line-height:1.05;margin:5px 0 0;font-weight:750}
+.stats{display:flex;gap:clamp(9px,2.5vw,23px);text-align:right;flex-shrink:0}
+.stat span{display:block;color:#bcb0bd;font-size:10px;text-transform:uppercase;letter-spacing:.08em}
+.stat strong{display:block;font-size:clamp(16px,3.6vw,24px);font-variant-numeric:tabular-nums;font-weight:600}
+.progress{height:3px;background:#ffffff16;border-radius:10px;margin-bottom:16px;overflow:hidden}.progress b{display:block;height:100%;background:linear-gradient(90deg,#d66d42,#f7c994);width:0;transition:width .3s}
+.board{position:relative;width:calc(7 * var(--w) + 6 * var(--gap))}
+.grid{display:grid;grid-template-columns:repeat(7,var(--w));gap:var(--gap)}
+#top{margin:0 0 16px}
+.slot,.column{position:relative;width:var(--w);border-radius:9px;min-height:var(--h)}
+.slot{height:var(--h);border:1px dashed #d4a99055;background:#c3a48b0b;display:flex;align-items:center;justify-content:center}
+.slot .ghost{font-size:clamp(17px,4vw,33px);color:#bfa38c70;pointer-events:none;text-align:center}
+.slot .label{position:absolute;bottom:-18px;left:0;right:0;font-size:10px;text-align:center;color:#bbadb9;pointer-events:none;white-space:nowrap}
+.stock .label{color:#ead1b8}.stock{cursor:pointer}.spacer{pointer-events:none}
+#columns{margin-top:32px;align-items:start;min-height:calc(var(--h) + 180px)}
+.column{min-height:calc(var(--h) + 12px);background:linear-gradient(#ffffff05,transparent);border:1px solid #ffffff0a}
+.column.empty{border:1px dashed #d4a99044;background:#ffffff03}.column.empty:before{content:"K";position:absolute;inset:0;display:grid;place-items:center;color:#b9a39b55;font-size:30px}
+.card{width:var(--w);height:var(--h);position:absolute;left:0;top:0;border-radius:clamp(5px,.9vw,10px);border:1px solid #f6eee1;background:linear-gradient(150deg,#fffdf5 0%,#e7ded0 100%);box-shadow:0 3px 7px #0008;overflow:hidden;cursor:pointer;color:#a13427;user-select:none;touch-action:none;padding:0;font:inherit;display:block;text-align:left;outline-offset:2px;transition:box-shadow .12s}
+.card.cold{color:#175b80}
+.card .corner{position:absolute;left:7%;top:4%;display:flex;gap:2px;align-items:center;font-size:clamp(12px,2.6vw,20px);font-weight:800;line-height:1;letter-spacing:-.08em}
+.card .corner.bottom{top:auto;left:auto;bottom:4%;right:7%;transform:rotate(180deg)}
+.card .corner .sig{font-size:.8em;letter-spacing:0}
+.card .emblem{position:absolute;inset:21% 9% 18%;display:grid;place-items:center;font-size:clamp(20px,5.5vw,48px);border:1px solid currentColor;border-radius:50%;opacity:.9;line-height:1}
+.card .name{position:absolute;bottom:19%;left:0;right:0;text-align:center;font-size:clamp(5px,1.2vw,9px);font-weight:800;letter-spacing:.08em;text-transform:uppercase;background:#f6efe2}
+.card.back{background:radial-gradient(circle at 45% 45%,#a84936,#5d272c 60%,#2f202c);border:1px solid #df9367;cursor:default;box-shadow:0 3px 6px #0007}
+.card.back:before{content:"";position:absolute;inset:8%;border:1px solid #eeac827a;border-radius:5px;background:repeating-linear-gradient(47deg,#ffb47d0d 0 1px,transparent 1px 6px)}
+.card.back:after{content:"✦";position:absolute;inset:0;display:grid;place-items:center;font-size:clamp(21px,5vw,44px);color:#ffc486;text-shadow:0 0 17px #ffb179}
+.selected{outline:2px solid var(--cool)!important;box-shadow:0 0 12px #76d9f0b0!important}
+.hint{outline:2px solid #f8b969!important;box-shadow:0 0 14px #f8b96999!important}
+.dragging{position:fixed!important;pointer-events:none!important;z-index:999!important;opacity:.95;box-shadow:0 8px 23px #000a;transition:none}
+.actions{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 7px}
+.actions button,dialog button{font:600 13px system-ui;color:#f1e6dc;background:#ffffff0a;border:1px solid #ffffff28;border-radius:7px;padding:10px 13px;cursor:pointer;min-height:40px}
+.actions button:hover:not(:disabled),dialog button:hover{background:#ffffff20;border-color:#e3b092}
+.actions button:disabled{opacity:.35;cursor:not-allowed}
+.actions .primary{background:#b65c39;color:#fff;border-color:#df895b;margin-left:auto}
+#status{font-size:13px;min-height:27px;color:#d9c6b9;line-height:1.4}
+#status.win{color:#ffcd92;font-weight:bold;font-size:17px}
+dialog{width:min(90vw,440px);color:#f3e9df;background:#231a22;border:1px solid #a67a62;border-radius:15px;padding:22px;box-shadow:0 20px 90px #0009}
+dialog::backdrop{background:#08070bbd}dialog h2{margin:0 0 12px}dialog p,dialog li{line-height:1.5;color:#e2d0c6}dialog ul{padding-left:20px}
+@media(max-width:550px){:root{--w:calc((100vw - 16px - 6 * var(--gap))/7);--gap:4px;--step:23px;--hidden:12px}header{align-items:flex-start;flex-wrap:wrap;gap:9px;margin-bottom:10px}.stats{width:100%;justify-content:flex-start;text-align:left;gap:25px}.kicker{font-size:9px}h1{font-size:27px}#top{margin-bottom:14px}.slot .label{font-size:9px}.actions{gap:5px}.actions button{padding:8px 9px;font-size:12px;min-height:37px}.actions .primary{margin-left:0}.card .name{display:none}.card .emblem{border:0}.card .corner{font-size:13px}#columns{min-height:calc(var(--h) + 150px)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header><div><div class="kicker">Estación de juego · Marte</div><h1>Solitario Marciano</h1></div><div class="stats"><div class="stat"><span>Movimientos</span><strong id="moves">0</strong></div><div class="stat"><span>Tiempo</span><strong id="clock">00:00</strong></div><div class="stat"><span>Sectores</span><strong id="sectors">0/52</strong></div></div></header>
+<div class="progress" role="progressbar" aria-label="Cartas completadas" aria-valuemin="0" aria-valuemax="52" aria-valuenow="0"><b id="progress"></b></div>
+<div class="actions"><button id="undo">↶ Deshacer</button><button id="hint">Pista</button><button id="auto">Auto-completar</button><button id="help" aria-label="Cómo se juega">? Ayuda</button><button class="primary" id="new">Nueva misión</button></div>
+<div id="status" role="status" aria-live="polite">Tocá una carta y su destino, o arrastrala.</div>
+<div class="board" id="board"><div id="top" class="grid"></div><div id="columns" class="grid"></div></div>
+</main>
+<dialog id="rules"><h2>Cómo jugar</h2><p>Completá los cuatro sectores, desde el as hasta el rey de cada palo.</p><ul><li>En las columnas, ordená en forma descendente, alternando palos cálidos (fuego y radiación) y fríos (hielo y planeta).</li><li>Solo los reyes pueden ocupar columnas vacías.</li><li>Tocá el mazo para robar una carta. Cuando se agote, volvé a tocarlo para reciclar el descarte.</li><li>Arrastrá una carta o secuencia, o tocá la carta y luego su destino. También podés hacer doble clic para enviar una carta a su sector.</li><li>Usá Pista cuando necesites orientación; podés deshacer movimientos.</li></ul><button id="closeRules">Entendido</button></dialog>
+<dialog id="confirmNew"><h2>¿Nueva misión?</h2><p>Se perderá el progreso de esta partida.</p><button id="cancelNew">Cancelar</button> <button id="startNew">Empezar</button></dialog>
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id);
+const S=[{sym:'🔥',name:'Fuego',warm:true},{sym:'❄',name:'Hielo',warm:false},{sym:'☢',name:'Radiación',warm:true},{sym:'🪐',name:'Planeta',warm:false}];
+const R=['','A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+const KEY='solitario_marciano_v4';
+let game, history=[], sel=null, hint=null, drag=null, lastTap=null, suppressClick=false, autoRunning=false, lastMsg='Tocá una carta y su destino, o arrastrala.', lastTick=Date.now();
+const clone=o=>JSON.parse(JSON.stringify(o));
+const pile=(g,l)=>l.type==='column'?g.cols[l.i]:l.type==='foundation'?g.found[l.i]:g.waste;
+const lastCard=a=>a[a.length-1];
+const total=g=>g.found.reduce((n,p)=>n+p.length,0);
+const same=(a,b)=>a&&b&&a.type===b.type&&a.i===b.i&&a.j===b.j;
+function fresh(){
+ const deck=[]; for(let s=0;s<4;s++)for(let v=1;v<=13;v++)deck.push({s,v,up:false});
+ for(let i=deck.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}
+ const cols=Array.from({length:7},(_,i)=>Array.from({length:i+1},(_,j)=>({...deck.pop(),up:j===i})));
+ game={deck,waste:[],found:[[],[],[],[]],cols,moves:0,seconds:0};history=[];sel=hint=null;lastMsg='Tocá una carta y su destino, o arrastrala.';lastTick=Date.now();render();
+}
+function save(){try{localStorage.setItem(KEY,JSON.stringify({game,history:history.slice(-100)}))}catch(e){}}
+function load(){try{let o=JSON.parse(localStorage.getItem(KEY)); if(o&&o.game&&o.game.cols.length===7&&o.game.found.length===4){game=o.game;history=Array.isArray(o.history)?o.history:[];return true}}catch(e){}return false}
+function validSeq(a){return a.length>0&&a.every((c,i)=>c.up&&(!i||(a[i-1].v===c.v+1&&S[a[i-1].s].warm!==S[c.s].warm)))}
+function cards(g,src){if(!src||src.type==='stock')return [];let a=pile(g,src);return src.type==='column'?a.slice(src.j):a.length?[lastCard(a)]:[]}
+function can(g,src,dst){
+ if(!src||!dst|| (src.type===dst.type&&src.i===dst.i))return false;
+ let a=cards(g,src),c=a[0]; if(!validSeq(a)||!c)return false;
+ if(dst.type==='foundation'){let p=g.found[dst.i];return src.type!=='foundation'&&a.length===1&&c.s===dst.i&&c.v===p.length+1}
+ if(dst.type==='column'){let t=lastCard(g.cols[dst.i]);return t?t.up&&t.v===c.v+1&&S[t.s].warm!==S[c.s].warm:c.v===13}
+ return false;
+}
+function apply(g,src,dst){let p=pile(g,src),a=src.type==='column'?p.splice(src.j):[p.pop()];pile(g,dst).push(...a);if(src.type==='column'&&p.length)lastCard(p).up=true;g.moves++}
+function draw(g){if(g.deck.length){let c=g.deck.pop();c.up=true;g.waste.push(c)}else if(g.waste.length){g.deck=g.waste.reverse().map(c=>({...c,up:false}));g.waste=[]}else return false;g.moves++;return true}
+function remember(){history.push(clone(game));if(history.length>200)history.shift()}
+function move(src,dst){if(!can(game,src,dst))return false;remember();apply(game,src,dst);sel=hint=null;lastMsg='';render();return true}
+function drawOne(){if(!game.deck.length&&!game.waste.length)return;remember();draw(game);sel=hint=null;lastMsg='';render()}
+function undo(){if(autoRunning||!history.length)return;let sec=game.seconds;game=history.pop();game.seconds=sec;sel=hint=null;lastMsg='Movimiento deshecho.';render()}
+function make(tag,cls,txt){let e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e}
+function loc(el,l){el.dataset.type=l.type;if(l.i!==undefined)el.dataset.i=l.i;if(l.j!==undefined)el.dataset.j=l.j;return el}
+function readLoc(el){let x=el?.closest('[data-type]');return x?{type:x.dataset.type,i:x.dataset.i!==undefined?+x.dataset.i:undefined,j:x.dataset.j!==undefined?+x.dataset.j:undefined}:null}
+function card(c,l,interactive=true){
+ let e=make('div','card'+(!c.up?' back':S[c.s].warm?'':' cold'));
+ if(c.up){let s=S[c.s];e.innerHTML='<div class="corner">'+R[c.v]+' <span class="sig">'+s.sym+'</span></div><div class="emblem">'+s.sym+'</div><div class="name">'+s.name+'</div><div class="corner bottom">'+R[c.v]+' <span class="sig">'+s.sym+'</span></div>';e.setAttribute('aria-label',R[c.v]+' de '+s.name);if(interactive){e.tabIndex=0;e.setAttribute('role','button')}}else e.setAttribute('aria-label','Carta boca abajo');
+ if(l)loc(e,l);
+ return e
+}
+function addSlot(t,i,ghost,label){let x=loc(make('div','slot '+t),{type:t,i});x.append(make('span','ghost',ghost),make('span','label',label));$('top').append(x);return x}
+function render(){
+ $('top').replaceChildren();$('columns').replaceChildren();
+ let a=addSlot('stock',undefined,'↻','Mazo · '+game.deck.length);a.tabIndex=0;a.setAttribute('role','button');a.setAttribute('aria-label','Robar o reciclar mazo');
+ if(game.deck.length)a.append(card(lastCard(game.deck),null,false));
+ let w=addSlot('waste',undefined,'—','Descarte · '+game.waste.length);
+ if(game.waste.length)w.append(card(lastCard(game.waste),{type:'waste'}));
+ $('top').append(make('div','spacer'));
+ for(let i=0;i<4;i++){let f=addSlot('foundation',i,S[i].sym,S[i].name);f.tabIndex=0;f.setAttribute('role','button');f.setAttribute('aria-label','Sector '+S[i].name);if(game.found[i].length)f.append(card(lastCard(game.found[i]),{type:'foundation',i}))}
+ let sample=a.getBoundingClientRect().width;
+ let hidden=innerWidth<=550?12:Math.min(19,Math.max(12,innerWidth*.023));
+ let open=innerWidth<=550?23:Math.min(34,Math.max(22,innerWidth*.043));
+ game.cols.forEach((p,i)=>{
+  let col=loc(make('div','column'+(!p.length?' empty':'')),{type:'column',i});if(!p.length){col.tabIndex=0;col.setAttribute('role','button');col.setAttribute('aria-label','Columna vacía '+(i+1))}
+  let y=0;p.forEach((c,j)=>{let el=card(c,{type:'column',i,j});el.style.top=y+'px';el.style.zIndex=j+1;col.append(el);if(j<p.length-1)y+=c.up?open:hidden});
+  col.style.height=(y+sample*1.39+7)+'px';$('columns').append(col);
+ });
+ if(sel) highlight(sel,'selected',true);
+ if(hint){highlight(hint.src,'hint',false);if(hint.dst)highlight(hint.dst,'hint',false)}
+ let n=total(game);$('moves').textContent=game.moves;$('sectors').textContent=n+'/52';$('progress').style.width=n/52*100+'%';$('progress').parentElement.setAttribute('aria-valuenow',n);updateClock();
+ $('status').classList.toggle('win',n===52);$('status').textContent=n===52?'¡Misión cumplida! Completaste los 52 sectores.':lastMsg;
+ $('undo').disabled=autoRunning||!history.length;$('hint').disabled=autoRunning||n===52;$('auto').disabled=autoRunning||n===52||!game.cols.every(p=>p.every(c=>c.up));$('new').disabled=autoRunning;
+ save()
+}
+function highlight(l,cls,sequence){if(!l)return;let el;if(l.type==='column'){let p=$('columns').children[l.i];if(l.j!==undefined){el=p.children[l.j];if(sequence){for(let j=l.j;j<p.children.length;j++)p.children[j].classList.add(cls);return}}else el=p}else if(l.type==='stock')el=$('top').children[0];else if(l.type==='waste')el=$('top').children[1].querySelector('.card')||$('top').children[1];else el=$('top').children[l.i+3];el?.classList.add(cls)}
+function tap(l){
+ if(!l||autoRunning)return;hint=null;
+ if(l.type==='stock'){drawOne();return}
+ if(sel&&can(game,sel,l)){move(sel,l);return}
+ if(same(sel,l)){
+  let a=cards(game,l);
+  if(lastTap&&same(lastTap,l)&&Date.now()-lastTap.at<380&&a.length===1&&l.type!=='foundation'&&move(l,{type:'foundation',i:a[0].s})){lastTap=null;return}
+  lastTap=null;sel=null;lastMsg='';render();return
+ }
+ let a=cards(game,l);if((l.type!=='column'||l.j!==undefined)&&validSeq(a)){sel=l;lastTap={...l,at:Date.now()};lastMsg='Elegí el destino.';render();return}
+ if(sel){sel=null;lastMsg='Ese destino no admite la carta.';render()}
+}
+$('board').addEventListener('click',e=>{if(suppressClick){suppressClick=false;return}tap(readLoc(e.target))});
+$('board').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tap(readLoc(e.target))}});
+$('board').addEventListener('pointerdown',e=>{
+ if(autoRunning||e.button!==0||drag)return;let el=e.target.closest('.card'),l=readLoc(el);if(!el||!l||l.type==='stock'||!validSeq(cards(game,l)))return;
+ let b=el.getBoundingClientRect();drag={src:l,x:e.clientX,y:e.clientY,dx:e.clientX-b.left,dy:e.clientY-b.top,els:[],active:false,pid:e.pointerId,el,hidden:[]};
+ try{el.setPointerCapture(e.pointerId)}catch(err){}
+});
+window.addEventListener('pointermove',e=>{
+ if(!drag||e.pointerId!==drag.pid)return;
+ if(!drag.active){if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<7)return;drag.active=true;sel=null;
+ let a=cards(game,drag.src);a.forEach((c,i)=>{let x=card(c,null,false);x.classList.add('dragging');x.style.zIndex=999+i;document.body.append(x);drag.els.push(x)});
+ if(drag.src.type==='column')drag.hidden=[...$('columns').children[drag.src.i].children].slice(drag.src.j);else drag.hidden=[drag.el];drag.hidden.forEach(el=>el.style.visibility='hidden')
+ }
+ drag.els.forEach((el,i)=>{el.style.left=e.clientX-drag.dx+'px';el.style.top=e.clientY-drag.dy+i*(innerWidth<=550?23:34)+'px'})
+});
+function release(e,cancel){if(!drag||drag.pid!==e.pointerId)return;let d=drag;drag=null;
+ if(!d.active)return;
+ d.els.forEach(x=>x.remove());d.hidden.forEach(x=>x.style.visibility='');
+ suppressClick=true;setTimeout(()=>suppressClick=false,100);
+ let target=cancel?null:readLoc(document.elementFromPoint(e.clientX,e.clientY));
+ if(!target||!move(d.src,target)){sel=null;lastMsg=cancel?'':'Ese destino no admite la carta.';render()}
+}
+window.addEventListener('pointerup',e=>release(e,false));window.addEventListener('pointercancel',e=>release(e,true));
+function findMove(g,foundOnly=false){
+ let sources=[];if(g.waste.length)sources.push({type:'waste'});
+ g.cols.forEach((p,i)=>{if(p.length)sources.push({type:'column',i,j:p.length-1})});
+ for(let src of sources){let c=cards(g,src)[0],dst={type:'foundation',i:c.s};if(can(g,src,dst))return {src,dst}}
+ if(foundOnly)return null;
+ let more=[];g.cols.forEach((p,i)=>p.forEach((c,j)=>{if(c.up)more.push({type:'column',i,j})}));if(g.waste.length)more.unshift({type:'waste'});
+ for(let src of more)for(let i=0;i<7;i++){let dst={type:'column',i};if(can(g,src,dst)&&!(src.type==='column'&&src.j===0&&!g.cols[i].length))return {src,dst}}
+ return null
+}
+function showHint(){sel=null;let h=findMove(game);if(h){hint=h;lastMsg='Probá la jugada resaltada en dorado.'}else if(game.deck.length||game.waste.length){hint={src:{type:'stock'}};lastMsg='Probá robando del mazo.'}else{hint=null;lastMsg='No encontré una jugada directa. Probá deshacer o recuperar una carta de un sector.'}render()}
+async function autoComplete(){
+ if(autoRunning||!game.cols.every(p=>p.every(c=>c.up)))return;
+ autoRunning=true;sel=hint=null;lastMsg='Completando sectores…';render();
+ let limit=0,stale=0;
+ while(total(game)<52&&limit++<2000){
+  let h=findMove(game,true);if(h){remember();apply(game,h.src,h.dst);stale=0}
+  else if((game.deck.length||game.waste.length)&&stale++<game.deck.length+game.waste.length+1){remember();draw(game)}
+  else break;
+  render();await new Promise(r=>setTimeout(r,h?75:25))
+ }
+ autoRunning=false;lastMsg=total(game)===52?'':'No se puede completar automáticamente todavía. Seguí jugando.';render()
+}
+function updateClock(){let t=game.seconds||0;$('clock').textContent=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')}
+setInterval(()=>{let now=Date.now();if(!document.hidden&&total(game)<52&&game.moves>0){game.seconds+=Math.min(2,Math.round((now-lastTick)/1000));updateClock();if(game.seconds%5===0)save()}lastTick=now},1000);
+$('undo').onclick=undo;$('hint').onclick=showHint;$('auto').onclick=autoComplete;
+$('help').onclick=()=>$('rules').showModal();$('closeRules').onclick=()=>$('rules').close();
+$('new').onclick=()=>{if(game.moves&&total(game)<52)$('confirmNew').showModal();else fresh()};
+$('cancelNew').onclick=()=>$('confirmNew').close();$('startNew').onclick=()=>{$('confirmNew').close();fresh()};
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(!drag)render()},100)});
+try {
+ if(load()){lastMsg='Partida recuperada. ¡Continuá tu misión!';render()}else fresh();
+} catch(error) {
+ console.error(error);
+ $('status').textContent='No se pudo iniciar la partida. Presioná Nueva misión para volver a intentar.';
+}
+})();
+</script>
+</body></html>
