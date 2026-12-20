@@ -167,7 +167,7 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
 
         <div id="msg-hito"></div>
         <div id="dialogo-caja"></div>
-        <div id="status-screen">Presioná MOTOR para encender</div>
+        <button type="button" id="status-screen" aria-label="Encender motor de Ingenuity">ENCENDER MOTOR</button>
         <div id="tour-progress" aria-live="polite">CONDUCÍ CURIOSITY · <span id="tour-step">1/5</span><div id="route-hint" style="font-size:.85rem;color:#f4cc92;margin-top:3px">W / S avanzar · A / D girar</div></div>
         <!-- Imágenes integradas: se muestran únicamente durante las cuatro intervenciones finales. -->
         <div id="sharp-visual" aria-hidden="true">
@@ -180,13 +180,13 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
         <div id="tour-choice" class="hidden">
             <h3>Visita científica completada</h3>
             <p>Curiosity: «Cada capa conserva una página del pasado de Marte».</p>
-            <button id="tour-explore" class="btn-mars">Seguir explorando Gale</button>
-            <button id="tour-finish" class="btn-mars">Terminar la visita</button>
+            <button id="tour-home" class="btn-mars">Volver al inicio</button>
+            <button id="tour-finish" class="btn-mars">Finalizar juego</button>
         </div>
         <div id="tour-end" class="hidden">
             <h2>FIN DE LA VISITA A GALE</h2>
             <p>Ingenuity y Curiosity completaron juntos la exploración de Gale.</p>
-            <button id="tour-restart" class="btn-mars">Volver a explorar</button>
+            <button id="tour-restart" class="btn-mars">Volver al inicio</button>
         </div>
     </div>
 
@@ -324,7 +324,30 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
             }
             geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
             geo.computeVertexNormals();
-            const terrain = new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,flatShading:false}));
+            // V71: grano mineral procedural y repetible, sin imágenes externas.
+            function mineralTexture() {
+                const c=document.createElement('canvas');c.width=c.height=256;
+                const ctx=c.getContext('2d'), img=ctx.createImageData(256,256);
+                function noise(x,y,period){
+                    const wrap=a=>((a%period)+period)%period;
+                    const h=(a,b)=>{const n=Math.sin(wrap(a)*127.1+wrap(b)*311.7+9.3)*43758.5453; return n-Math.floor(n);};
+                    const ix=Math.floor(x),iy=Math.floor(y);let u=x-ix,v=y-iy;
+                    u=u*u*(3-2*u);v=v*v*(3-2*v);
+                    return THREE.MathUtils.lerp(THREE.MathUtils.lerp(h(ix,iy),h(ix+1,iy),u),THREE.MathUtils.lerp(h(ix,iy+1),h(ix+1,iy+1),u),v);
+                }
+                for(let y=0;y<256;y++)for(let x=0;x<256;x++){
+                    const n=(.46*noise(x/32,y/32,8)+.28*noise(x/8,y/8,32)+.16*noise(x/2,y/2,128)+.10*noise(x,y,256));
+                    const k=(y*256+x)*4,v=Math.round(165+90*n);
+                    img.data[k]=img.data[k+1]=img.data[k+2]=v;img.data[k+3]=255;
+                }
+                ctx.putImageData(img,0,0);
+                const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;
+                t.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+                return t;
+            }
+            const grainTexture=mineralTexture();
+            const soilGrain=grainTexture.clone();soilGrain.repeat.set(3500/7,3500/7);soilGrain.needsUpdate=true;
+            const terrain = new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,flatShading:false,map:soilGrain,bumpMap:soilGrain,bumpScale:.17}));
             terrain.receiveShadow = true;
             scene.add(terrain);
 
@@ -377,53 +400,117 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
             // V65 · Apoyo medido sobre la MALLA real y las escamas visibles.
             // No se utiliza ninguna elevación invisible del modo arcade.
             const dragonSurfaceMeshes=[];
-            const dragonRaycaster=new THREE.Raycaster();
-            const dragonRayOrigin=new THREE.Vector3();
-            const dragonRayDown=new THREE.Vector3(0,-1,0);
-            function wheelGroundHeight(x,z){
-                const base=surfaceHeight(x,z);
-                if(x < -62 || x > -5 || z < -291 || z > -237) return base;
-                // Solo las mallas geométricas reales que están cerca de la rueda.
-                dragonRayOrigin.set(x,base+7,z);
-                dragonRaycaster.set(dragonRayOrigin,dragonRayDown);
-                dragonRaycaster.near=0;
-                dragonRaycaster.far=8.5;
-                let y=base;
-                for(const item of dragonSurfaceMeshes){
-                    if(Math.abs(x-item.x)>item.extent || Math.abs(z-item.z)>item.extent) continue;
-                    const hits=dragonRaycaster.intersectObject(item.mesh,false);
-                    // Rechazar caras inferiores y objetos enterrados.
-                    for(const hit of hits){
-                        if(hit.point.y>y+0.012 && hit.point.y<=base+3.0){
-                            y=hit.point.y;
-                            break;
-                        }
+            // V73: índice espacial de toda la geología visible, incluyendo instancias.
+            // Cada consulta usa las caras reales de las rocas próximas, no círculos invisibles.
+            const rockCells=new Map(), cellSize=8;
+            const rockRay=new THREE.Raycaster(), rayOrigin=new THREE.Vector3(), rayDown=new THREE.Vector3(0,-1,0);
+            const rayMaterial=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+            const rayProbe=new THREE.Mesh(new THREE.BufferGeometry(),rayMaterial);
+            rayProbe.matrixAutoUpdate=false;
+            function cellKey(x,z){return Math.floor(x/cellSize)+','+Math.floor(z/cellSize);}
+            function indexRockGeometry(geometry,matrix){
+                if(!geometry.boundingBox)geometry.computeBoundingBox();
+                if(!geometry.boundingSphere)geometry.computeBoundingSphere();
+                const bounds=geometry.boundingBox.clone().applyMatrix4(matrix);
+                if(bounds.max.y-bounds.min.y<.025)return;
+                // El área jugable del rover; las rocas lejanas no consumen memoria adicional.
+                if(bounds.max.x<-445||bounds.min.x>445||bounds.max.z<-1455||bounds.min.z>1455)return;
+                const entry={geometry,matrix:matrix.clone(),bounds};
+                for(let ix=Math.floor(bounds.min.x/cellSize);ix<=Math.floor(bounds.max.x/cellSize);ix++){
+                    for(let iz=Math.floor(bounds.min.z/cellSize);iz<=Math.floor(bounds.max.z/cellSize);iz++){
+                        const key=ix+','+iz;let list=rockCells.get(key);
+                        if(!list){list=[];rockCells.set(key,list);}list.push(entry);
                     }
+                }
+            }
+            function buildRockIndex(){
+                scene.updateMatrixWorld(true);
+                const instance=new THREE.Matrix4(),world=new THREE.Matrix4();
+                function visit(obj){
+                    // No incluir vehículos, sombras ni las superficies decorativas que
+                    // ya están pegadas al suelo (la malla del terreno es el apoyo base).
+                    if(obj===terrain||obj===drone||obj===curiosity||obj===fakeShadow||obj===lakeBed)return;
+                    if(obj.isInstancedMesh){
+                        for(let i=0;i<obj.count;i++){
+                            obj.getMatrixAt(i,instance);world.multiplyMatrices(obj.matrixWorld,instance);
+                            indexRockGeometry(obj.geometry,world);
+                        }
+                    }else if(obj.isMesh){indexRockGeometry(obj.geometry,obj.matrixWorld);}
+                    for(const child of obj.children)visit(child);
+                }
+                for(const child of scene.children)visit(child);
+            }
+            function wheelGroundHeight(x,z){
+                const base=surfaceHeight(x,z),list=rockCells.get(cellKey(x,z));
+                if(!list)return base;
+                let y=base;
+                for(const item of list){
+                    const b=item.bounds;
+                    if(x<b.min.x||x>b.max.x||z<b.min.z||z>b.max.z||b.max.y<=y+.008)continue;
+                    rayOrigin.set(x,b.max.y+.15,z);rockRay.set(rayOrigin,rayDown);rockRay.near=0;rockRay.far=b.max.y-y+.18;
+                    rayProbe.geometry=item.geometry;rayProbe.matrixWorld.copy(item.matrix);
+                    const hits=rockRay.intersectObject(rayProbe,false);
+                    if(hits.length && hits[0].point.y>y)y=hits[0].point.y;
                 }
                 return y;
             }
-            function updateRoverAttitude(){
-                const p=curiosity.position;
-                const heading=driveHeading;
-                const side=heading+Math.PI/2;
-                const front=wheelGroundHeight(p.x+Math.sin(heading)*2,p.z+Math.cos(heading)*2);
-                const back=wheelGroundHeight(p.x-Math.sin(heading)*2,p.z-Math.cos(heading)*2);
-                const left=wheelGroundHeight(p.x+Math.sin(side)*1.8,p.z+Math.cos(side)*1.8);
-                const right=wheelGroundHeight(p.x-Math.sin(side)*1.8,p.z-Math.cos(side)*1.8);
-                curiosity.rotation.y=heading-Math.PI/2;
-                curiosity.rotation.x+=(THREE.MathUtils.clamp(Math.atan2(front-back,4),-.24,.24)-curiosity.rotation.x)*.16;
-                curiosity.rotation.z+=(THREE.MathUtils.clamp(-Math.atan2(left-right,3.6),-.24,.24)-curiosity.rotation.z)*.16;
-
-                // La parte inferior de cada rueda debe quedar en o sobre la roca visible.
-                // El máximo de los seis apoyos evita que las escamas atraviesen ruedas.
-                p.y=0;
-                curiosity.updateMatrixWorld(true);
-                let supportY=-Infinity;
-                for(const [wx,wy,wz] of ruedaPositions){
-                    const contact=curiosity.localToWorld(new THREE.Vector3(wx,wy-.87,wz));
-                    supportY=Math.max(supportY,wheelGroundHeight(contact.x,contact.z)-contact.y);
+            // Envolvente de la rueda: el neumático empieza a trepar antes de que su
+            // centro llegue encima de la piedra. El contacto sigue su radio real.
+            function tireSupport(x,z,heading,radius){
+                let height=wheelGroundHeight(x,z);
+                const fx=Math.sin(heading),fz=Math.cos(heading);
+                for(const fraction of [-.86,-.48,.48,.86]){
+                    const d=radius*fraction;
+                    const rise=Math.sqrt(radius*radius-d*d)-radius;
+                    height=Math.max(height,wheelGroundHeight(x+fx*d,z+fz*d)+rise);
                 }
-                p.y=supportY+.025;
+                for(const side of [-.29,.29]){
+                    height=Math.max(height,wheelGroundHeight(x+fz*side,z-fx*side)-.015);
+                }
+                return height;
+            }
+            // V73: chasis asentado y suspensión con apoyos individuales, incluso en reposo.
+            function updateRoverAttitude(){
+                const p=curiosity.position, heading=driveHeading, side=heading+Math.PI/2;
+                const scale=curiosity.scale.y, radius=.908*scale;
+                const baseFront=wheelGroundHeight(p.x+Math.sin(heading)*2.3,p.z+Math.cos(heading)*2.3);
+                const baseBack=wheelGroundHeight(p.x-Math.sin(heading)*2.3,p.z-Math.cos(heading)*2.3);
+                const left=wheelGroundHeight(p.x+Math.sin(side)*2.2,p.z+Math.cos(side)*2.2);
+                const right=wheelGroundHeight(p.x-Math.sin(side)*2.2,p.z-Math.cos(side)*2.2);
+                curiosity.rotation.order='YXZ';
+                curiosity.rotation.y=heading-Math.PI/2;
+                curiosity.rotation.z+=(THREE.MathUtils.clamp(Math.atan2(baseFront-baseBack,4.6),-.34,.34)-curiosity.rotation.z)*.3;
+                curiosity.rotation.x+=(THREE.MathUtils.clamp(Math.atan2(left-right,4.4),-.34,.34)-curiosity.rotation.x)*.3;
+                p.y=0;curiosity.updateMatrixWorld(true);
+                const vertical=new THREE.Vector3(0,1,0).applyQuaternion(curiosity.quaternion);
+                const travelY=Math.max(.78,vertical.y)*scale;
+                const support=ruedaPositions.map(([wx,wy,wz])=>{
+                    const center=curiosity.localToWorld(new THREE.Vector3(wx,wy,wz));
+                    return tireSupport(center.x,center.z,heading,radius)+radius-center.y;
+                });
+                const sorted=support.slice().sort((a,b)=>a-b);
+                const median=(sorted[2]+sorted[3])*.5;
+                // No elevar todo el chasis por una sola rueda: la suspensión absorbe la piedra.
+                p.y=Math.max(median,sorted[5]-1.3*travelY);
+                curiosity.updateMatrixWorld(true);
+                for(let j=0;j<ruedaPositions.length;j++){
+                    const [wx,wy,wz]=ruedaPositions[j],wheel=roverWheels[j];
+                    const center=curiosity.localToWorld(new THREE.Vector3(wx,wy,wz));
+                    let shift=(tireSupport(center.x,center.z,heading,radius)+radius-center.y)/travelY;
+                    // Resolver de nuevo después de la extensión porque cambia el punto de apoyo.
+                    for(let step=0;step<2;step++){
+                        const c=curiosity.localToWorld(new THREE.Vector3(wx,wy+shift,wz));
+                        shift+=(tireSupport(c.x,c.z,heading,radius)+radius-c.y)/travelY;
+                    }
+                    wheel.position.y=wy+THREE.MathUtils.clamp(shift,-2.0,1.5);
+                }
+                for(const link of wheelSuspensionLinks){
+                    const a=link.a,b=link.b.clone();b.y=roverWheels[link.wheel].position.y;
+                    const delta=b.clone().sub(a);
+                    link.rod.position.copy(a).add(b).multiplyScalar(.5);
+                    link.rod.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),delta.clone().normalize());
+                    link.rod.scale.y=delta.length()/link.length;
+                }
                 curiosity.updateMatrixWorld(true);
             }
             // Geometría estática de obstáculos. Una roca visible debe tener volumen de colisión.
@@ -487,7 +574,7 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
                 const x=(random()-.5)*3200, z=(random()-.5)*3200;
                 if(nearTourCorridor(x,z,2.5)) continue;
                 const sz=.3+Math.pow(random(),2)*4.7;
-                rockDummy.position.set(x,getTerrainHeight(x,z)+sz*.22,z);
+                rockDummy.position.set(x,surfaceHeight(x,z)+sz*.22,z);
                 rockDummy.rotation.set(random()*.5,random()*Math.PI*2,random()*.35);
                 rockDummy.scale.set(sz*(.9+random()),sz*(.35+random()*.6),sz*(.7+random()));
                 // Los cantos grandes no son decorado atravesable.
@@ -513,7 +600,7 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
                 const sz=.55+random()*3.0;
                 const slab=new THREE.Mesh(slabGeo,slabMats[Math.floor(random()*slabMats.length)]);
                 slab.scale.set(sz*(.6+random()*.65),.65+random()*.85,sz*(.5+random()*.8));
-                slab.position.set(px,getTerrainHeight(px,pz)+.025,pz);
+                slab.position.set(px,surfaceHeight(px,pz)+.025,pz);
                 slab.rotation.set((random()-.5)*.12,random()*Math.PI*2,(random()-.5)*.12);
                 slab.receiveShadow=true; slab.castShadow=(i%5===0);scene.add(slab);
                 if(sz>1.2) addSolidObstacle(px,pz,sz*.85);
@@ -535,7 +622,7 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
                 const gz=-60-random()*470;
                 if(nearTourCorridor(gx,gz,5.0)) continue;
                 const radius=.07+Math.pow(random(),2)*.68;
-                gravelDummy.position.set(gx,getTerrainHeight(gx,gz)+radius*.35,gz);
+                gravelDummy.position.set(gx,surfaceHeight(gx,gz)+radius*.35,gz);
                 gravelDummy.rotation.set(random()*.5,random()*6.28,random()*.4);
                 gravelDummy.scale.set(radius*(.8+random()*.9),radius*(.28+random()*.35),radius*(.9+random()));
                 gravelDummy.updateMatrix();gravel.setMatrixAt(gravelPlaced,gravelDummy.matrix);
@@ -559,7 +646,7 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
                 const z=-110-random()*380;
                 const x=bank*(95+random()*75)+10*Math.sin(z*.019);
                 const w=1.2+random()*4;
-                ribDummy.position.set(x,getTerrainHeight(x,z)+.09,z);
+                ribDummy.position.set(x,surfaceHeight(x,z)+.09,z);
                 ribDummy.rotation.set((random()-.5)*.16,random()*6.28,(random()-.5)*.15);
                 ribDummy.scale.set(w,.09+random()*.2,.55+random()*1.4);
                 ribDummy.updateMatrix();ribs.setMatrixAt(i,ribDummy.matrix);
@@ -582,7 +669,16 @@ canvas { width:100vw; height:100dvh; touch-action:none; }
 // Buscan dar un aspecto más documental al suelo cerca de los puntos de interés.
 
 const fracturedPlateGeo = new THREE.CylinderGeometry(1, 1, 0.10, 6);
-const fracturedBlockGeo = new THREE.BoxGeometry(1, 1, 1);
+const fracturedBlockGeo = new THREE.DodecahedronGeometry(.72,1);
+{
+    const p=fracturedBlockGeo.attributes.position;
+    for(let j=0;j<p.count;j++){
+        const x=p.getX(j),y=p.getY(j),z=p.getZ(j);
+        const k=.89+.12*Math.sin(x*8+z*6)+.07*Math.cos(y*11-z*8);
+        p.setXYZ(j,x*k,y*k*.8,z*k);
+    }
+    fracturedBlockGeo.computeVertexNormals();
+}
 
 const fracturedMats = [
     new THREE.MeshStandardMaterial({ color:'#8d7867', roughness:1, flatShading:true }),
@@ -673,7 +769,7 @@ function addFracturedField(cx, cz, rx, rz, count, options={}) {
 // Función original de los afloramientos sedimentarios
 function addOutcrop(x,z,w,depth,layers,darkRock) {
     
-                const baseY = getTerrainHeight(x,z);
+                const baseY = surfaceHeight(x,z);
                 const formation=new THREE.Group();
                 formation.position.set(x,baseY-.06,z);
                 formation.rotation.y=(random()-.5)*1.1;
@@ -758,7 +854,7 @@ addFracturedField(
                 for(let j=0;j<4;j++) {
                     const px=x+Math.cos(phi)*(j/3)*length + Math.sin(j*2.8+i)*.15;
                     const pz=z+Math.sin(phi)*(j/3)*length + Math.cos(j*2.2+i)*.15;
-                    points.push(new THREE.Vector3(px,getTerrainHeight(px,pz)+.10,pz));
+                    points.push(new THREE.Vector3(px,surfaceHeight(px,pz)+.10,pz));
                 }
                 scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),fractureMaterial));
             }
@@ -827,7 +923,7 @@ addFracturedField(
                     const edge=1 + 0.16*Math.sin(theta*2.0) + 0.11*Math.cos(theta*5.0) + 0.08*Math.sin(theta*7.0);
                     const x=lakeCenter.x+rr*52*edge*Math.cos(theta)*1.20;
                     const z=lakeCenter.z+rr*45*edge*Math.sin(theta)*0.92;
-                    lakeVerts.push(x,getTerrainHeight(x,z)+.09,z);
+                    lakeVerts.push(x,surfaceHeight(x,z)+.09,z);
                     const band=(Math.sin(rr*41+Math.sin(theta*3.2)*2.1)+1)*.5;
                     const shoreline=Math.exp(-Math.pow(rr-0.78,2)/0.012);
                     lakeTemp.copy(lakeGrey).lerp(lakeOchre,.10+.22*band+.22*rr+0.08*shoreline);
@@ -853,7 +949,7 @@ addFracturedField(
                     const x=ox+Math.cos(direction)*len*j/3;
                     const z=oz+Math.sin(direction)*len*j/3;
                     if(Math.hypot((x-lakeCenter.x)/1.22,(z-lakeCenter.z)/0.92)>47)break;
-                    pts.push(new THREE.Vector3(x,getTerrainHeight(x,z)+.16,z));
+                    pts.push(new THREE.Vector3(x,surfaceHeight(x,z)+.16,z));
                 }
                 if(pts.length>1)scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),lakeCrackMat));
             }
@@ -1001,16 +1097,25 @@ addFracturedField(
             const curMastil = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 3.2, 8), curMetalMat);
             curMastil.position.set(1.1, 4.8, 0.4); curMastil.castShadow = true; curiosity.add(curMastil);
             
+            // El eje delantero del chasis es +X; las cámaras originales apuntaban a +Z.
+            const cabezaPivot = new THREE.Group();
+            cabezaPivot.position.set(1.1,6.4,.4);
+            cabezaPivot.rotation.y = Math.PI/2;
+            curiosity.add(cabezaPivot);
+            function unirCabeza(mesh) {
+                mesh.position.sub(cabezaPivot.position);
+                cabezaPivot.add(mesh);
+            }
             const curCabeza = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.7, 0.8), curMetalMat);
-            curCabeza.position.set(1.1, 6.4, 0.4); curCabeza.castShadow = true; curiosity.add(curCabeza);
+            curCabeza.position.set(1.1, 6.4, 0.4); curCabeza.castShadow = true; unirCabeza(curCabeza);
             
             const curOjoMat = new THREE.MeshStandardMaterial({ color: '#091524', roughness: 0.1, metalness: 0.9 });
             const lensGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.15, 8); lensGeo.rotateX(Math.PI/2);
-            const lensL = new THREE.Mesh(lensGeo, curOjoMat); lensL.position.set(0.9, 6.4, 0.82); curiosity.add(lensL);
-            const lensR = new THREE.Mesh(lensGeo, curOjoMat); lensR.position.set(1.3, 6.4, 0.82); curiosity.add(lensR);
+            const lensL = new THREE.Mesh(lensGeo, curOjoMat); lensL.position.set(0.9, 6.4, 0.82); unirCabeza(lensL);
+            const lensR = new THREE.Mesh(lensGeo, curOjoMat); lensR.position.set(1.3, 6.4, 0.82); unirCabeza(lensR);
             
             const chemCam = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.4), curDarkMat);
-            chemCam.position.set(1.1, 6.8, 0.5); curiosity.add(chemCam);
+            chemCam.position.set(1.1, 6.8, 0.5); unirCabeza(chemCam);
 
             // Seis ruedas metálicas con eje transversal (Z), aros y grousers.
             // En V23 el cilindro se giraba sobre Z, ocultando la disposición real.
@@ -1045,23 +1150,27 @@ addFracturedField(
                 }
                 return group;
             }
+            const roverWheels=[];
             ruedaPositions.forEach(([x,y,z])=>{
-                const wheel=crearRuedaCuriosity();wheel.position.set(x,y,z);curiosity.add(wheel);
+                const wheel=crearRuedaCuriosity();wheel.position.set(x,y,z);curiosity.add(wheel);roverWheels.push(wheel);
             });
             // Suspensión rocker-bogie: travesaños diagonales, brazos por rueda y articulaciones.
-            function suspensionBar(a,b,r=.095) {
+            const wheelSuspensionLinks=[];
+            function suspensionBar(a,b,r=.095,wheel=-1) {
                 const a3=new THREE.Vector3(...a),b3=new THREE.Vector3(...b);
                 const rod=new THREE.Mesh(new THREE.CylinderGeometry(r,r,a3.distanceTo(b3),10),curMetalMat);
                 rod.position.copy(a3).add(b3).multiplyScalar(.5);
-                rod.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),b3.sub(a3).normalize());
+                const delta=b3.clone().sub(a3);
+                rod.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),delta.clone().normalize());
                 curiosity.add(rod);
+                if(wheel>=0)wheelSuspensionLinks.push({rod,a:a3,b:b3,length:delta.length(),wheel});
             }
             for(const side of [-1,1]) {
                 const z=side*1.9;
-                suspensionBar([-1.0,1.9,side*1.45],[-2.02,.92,z],.11);
+                suspensionBar([-1.0,1.9,side*1.45],[-2.02,.92,z],.11,side<0?0:3);
                 suspensionBar([-1.0,1.9,side*1.45],[.25,1.48,side*1.75],.12);
-                suspensionBar([.25,1.48,side*1.75],[0,.92,side*2.04],.09);
-                suspensionBar([.25,1.48,side*1.75],[2.02,.92,z],.11);
+                suspensionBar([.25,1.48,side*1.75],[0,.92,side*2.04],.09,side<0?1:4);
+                suspensionBar([.25,1.48,side*1.75],[2.02,.92,z],.11,side<0?2:5);
                 suspensionBar([-1.0,1.9,side*1.45],[-.85,2.65,side*1.1],.11);
             }
 
@@ -1107,10 +1216,10 @@ addFracturedField(
                 panel.rotation.y=(i%3-1)*.10;curiosity.add(panel);
             }
             const eyeBase=new THREE.Mesh(new THREE.BoxGeometry(1.35,.68,.18),aluminum);
-            eyeBase.position.set(1.1,6.4,.82);curiosity.add(eyeBase);
+            eyeBase.position.set(1.1,6.4,.82);unirCabeza(eyeBase);
             for(const x of [.85,1.34]) {
                 const lens=new THREE.Mesh(new THREE.CylinderGeometry(.14,.14,.23,16),glass);
-                lens.rotation.x=Math.PI/2;lens.position.set(x,6.42,.99);curiosity.add(lens);
+                lens.rotation.x=Math.PI/2;lens.position.set(x,6.42,.99);unirCabeza(lens);
             }
             strut([1.1,3.3,.4],[1.1,6,.4],.06,aluminum);
             const antenna=new THREE.Mesh(new THREE.CylinderGeometry(.055,.055,1.2,8),aluminum);
@@ -1203,7 +1312,7 @@ addFracturedField(
                 const size=.75+random()*2.3;
                 plate.scale.set(size,1,size*(.65+random()*.5));
                 plate.rotation.y=random()*6.28;
-                plate.position.set(x,getTerrainHeight(x,z)+.025,z);
+                plate.position.set(x,surfaceHeight(x,z)+.025,z);
                 // Evitar la superposición de una losa con ruedas y chasis en el corredor.
                 if(nearTourCorridor(x,z,2.0)) continue;
                 plate.receiveShadow=true;scene.add(plate);
@@ -1217,7 +1326,7 @@ addFracturedField(
                     const a=(i/42)*Math.PI*2;
                     const x=lakeCx+Math.cos(a)*rr*1.48,z=lakeCz+Math.sin(a)*rr*.88;
                     const slab=new THREE.Mesh(new THREE.BoxGeometry(5.8+random()*2.6,.24+ring*.08,1.45),rimMat[(i+ring)%rimMat.length]);
-                    slab.position.set(x,getTerrainHeight(x,z)+.06,z);
+                    slab.position.set(x,surfaceHeight(x,z)+.06,z);
                     if(nearTourCorridor(x,z,2.5)) continue;
                     slab.rotation.y=-a;slab.receiveShadow=true;scene.add(slab);
                     addSolidObstacle(x,z,3.7);
@@ -1232,7 +1341,7 @@ addFracturedField(
                 const z=lakeCz+Math.sin(a)*rr*0.86*edge;
                 if(nearTourCorridor(x,z,3.0)) continue;
                 const bar=new THREE.Mesh(new THREE.BoxGeometry(3.0+random()*5.0,.18+random()*.16,0.9+random()*.6), rimMat[i%rimMat.length]);
-                bar.position.set(x,getTerrainHeight(x,z)+.05,z);
+                bar.position.set(x,surfaceHeight(x,z)+.05,z);
                 bar.rotation.y=-a + (random()-.5)*.45;
                 bar.receiveShadow=true; scene.add(bar);
                 addSolidObstacle(x,z,2.4);
@@ -1252,68 +1361,75 @@ addFracturedField(
                 dark:['#3e3a36','#4a3a30','#5c4a3a']
             };
             const geoMats={
-                light:geoPalette.light.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true})),
-                mid:geoPalette.mid.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true})),
-                dark:geoPalette.dark.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true}))
+                light:geoPalette.light.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true,map:grainTexture,bumpMap:grainTexture,bumpScale:.10})),
+                mid:geoPalette.mid.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true,map:grainTexture,bumpMap:grainTexture,bumpScale:.10})),
+                dark:geoPalette.dark.map(c=>new THREE.MeshStandardMaterial({color:c,roughness:1,flatShading:true,map:grainTexture,bumpMap:grainTexture,bumpScale:.10}))
             };
             const seamMat=new THREE.MeshStandardMaterial({color:'#2e2a26',roughness:1,flatShading:true});
             let strataSeed=59059;
             function strataRand(){strataSeed=(1664525*strataSeed+1013904223)>>>0;return strataSeed/4294967296;}
             function addSolidAt(x,z,r){ addSolidObstacle(x,z,r); }
 
-            function irregularSlabGeometry(w,d,thick,phase,points=18){
-                const edge=[],verts=[],inds=[];
-                for(let j=0;j<points;j++){
-                    const a=j*2*Math.PI/points;
-                    const r=.85 + .10*Math.sin(a*2+phase) + .09*Math.cos(a*5-phase*1.7) + .04*Math.sin(a*9+phase*2.1);
-                    edge.push([Math.cos(a)*w*.5*r,Math.sin(a)*d*.5*r]);
+            function irregularSlabGeometry(w,d,thick,phase,points=24){
+                const verts=[],inds=[],uv=[];
+                const rings=[[-.5,.84],[-.36,1],[.31,.99],[.5,.80]];
+                for(let k=0;k<rings.length;k++){
+                    const [level,scale]=rings[k];
+                    for(let j=0;j<points;j++){
+                        const a=j*2*Math.PI/points;
+                        const r=(.93+.11*Math.sin(a*3+phase)+.075*Math.cos(a*7-phase)+.035*Math.sin(a*11+phase))*scale;
+                        const x=Math.cos(a)*w*.5*r,z=Math.sin(a)*d*.5*r;
+                        const h=level*thick+thick*.08*Math.sin(a*4+phase+k*.2);
+                        verts.push(x,h,z);uv.push(x/w+.5,z/d+.5);
+                    }
                 }
-                for(let j=0;j<points;j++){const [x,z]=edge[j];verts.push(x,-thick/2,z);}
-                for(let j=0;j<points;j++){const [x,z]=edge[j];verts.push(x,thick/2,z);}
-                const bottom=verts.length/3; verts.push(0,-thick/2,0);
-                const top=verts.length/3; verts.push(0,thick/2,0);
+                const bottom=verts.length/3;verts.push(0,-thick*.5,0);uv.push(.5,.5);
+                const top=verts.length/3;verts.push(0,thick*.53,0);uv.push(.5,.5);
                 for(let j=0;j<points;j++){
                     const n=(j+1)%points;
-                    inds.push(bottom,n,j,top,points+j,points+n);
-                    inds.push(j,n,points+n,j,points+n,points+j);
+                    inds.push(bottom,j,n,top,3*points+n,3*points+j);
+                    for(let k=0;k<3;k++){const a=k*points+j,b=k*points+n,c=a+points,e=b+points;inds.push(a,c,e,a,e,b);}
                 }
                 const g=new THREE.BufferGeometry();
                 g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
-                g.setIndex(inds); g.computeVertexNormals(); return g;
+                g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+                g.setIndex(inds);g.computeVertexNormals();return g;
             }
 
             function addLayeredBlock(localX,localZ,opts={}){
-                const x=strataBaseX+localX, z=strataBaseZ+localZ;
-                const base=surfaceHeight(x,z);
-                const group=new THREE.Group();
-                group.position.set(x,base+(opts.embed??-0.18),z);
-                group.rotation.y=opts.angle||0;
-                featuredStrata.add(group);
-                const layers=opts.layers||12;
-                const totalH=opts.h||1.3;
-                const layerH=totalH/layers;
-                const w=opts.w||4.5, d=opts.d||2.8;
-                const tiltX=opts.tiltX||0, tiltZ=opts.tiltZ||0;
-                const basePed=new THREE.Mesh(irregularSlabGeometry(w*1.02,d*1.02,.55,localX*.11+localZ*.07,20),geoMats.mid[1]);
-                basePed.position.y=0.14; basePed.castShadow=true; basePed.receiveShadow=true; group.add(basePed);
-                for(let i=0;i<layers;i++){
-                    const scale=1 + .04*Math.sin(i*1.3+localX*.3);
-                    const thickness=layerH*(.82+.22*strataRand());
-                    const layer=new THREE.Mesh(
-                        irregularSlabGeometry(w*scale*(1-i*0.01),d*scale*(1-i*0.012),thickness,localX*.2+i*.31,18),
-                        (opts.dark?geoMats.dark:geoMats.light)[i%((opts.dark?geoMats.dark:geoMats.light).length)]
-                    );
-                    layer.position.set(.05*Math.sin(i*2.3),0.30+i*layerH,0.05*Math.cos(i*1.8));
-                    layer.rotation.x=tiltX; layer.rotation.z=tiltZ;
-                    layer.castShadow=true; layer.receiveShadow=true; group.add(layer);
-                    if(i>0 && i<layers-1 && i%2===0){
-                        const seam=new THREE.Mesh(irregularSlabGeometry(w*.93,d*.93,layerH*.10,localZ*.15+i*.2,16),seamMat);
-                        seam.position.set(0,0.30+i*layerH-layerH*.42,0);
-                        seam.rotation.x=tiltX; seam.rotation.z=tiltZ;
-                        group.add(seam);
+                const x=strataBaseX+localX,z=strataBaseZ+localZ,base=surfaceHeight(x,z);
+                const layers=opts.layers||12,h=opts.h||1.3,w=opts.w||4.5,d=opts.d||2.8;
+                const points=40,rings=layers*3+1,verts=[],indices=[],colors=[],uv=[];
+                const warm=new THREE.Color(opts.dark?'#56483e':'#a28a72'), dark=new THREE.Color(opts.dark?'#403930':'#715b4c');
+                const phase=localX*.2+localZ*.11;
+                for(let k=0;k<rings;k++){
+                    const t=k/(rings-1), seam=k%3===0 && k>0 && k<rings-1;
+                    for(let j=0;j<points;j++){
+                        const a=j*2*Math.PI/points;
+                        const profile=.89+.12*Math.sin(a*3+phase)+.075*Math.cos(a*5-phase)+.033*Math.sin(a*11+phase);
+                        const taper=1-.17*t-.07*t*t;
+                        const radius=profile*taper*(1+(seam?-.035:.015)+.025*Math.sin(t*13+a*4));
+                        const xx=Math.cos(a)*w*.51*radius+.13*t*Math.sin(phase);
+                        const zz=Math.sin(a)*d*.51*radius+.13*t*Math.cos(phase);
+                        const yy=-.24+t*(h+.32)+.065*Math.sin(a*3+phase+t*3)+xx*(opts.tiltZ||0)-zz*(opts.tiltX||0);
+                        verts.push(xx,yy,zz);uv.push(j/points*3,t*2);
+                        const c=warm.clone().lerp(dark,seam?.63:.14+.19*(.5+.5*Math.sin(k*.72+a*3)));
+                        c.multiplyScalar(.92+.12*Math.sin(a*7+t*15));colors.push(c.r,c.g,c.b);
                     }
                 }
-                addSolidAt(x,z,Math.max(w,d)*0.42);
+                const top=verts.length/3;verts.push(.04,h+.10,0);uv.push(.5,.5);colors.push(warm.r,warm.g,warm.b);
+                for(let j=0;j<points;j++){
+                    const n=(j+1)%points;
+                    for(let k=0;k<rings-1;k++){
+                        const a=k*points+j,b=k*points+n,c=a+points,e=b+points;indices.push(a,c,e,a,e,b);
+                    }
+                    indices.push(top,(rings-1)*points+n,(rings-1)*points+j);
+                }
+                const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));g.setIndex(indices);g.computeVertexNormals();
+                const mat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,map:grainTexture,bumpMap:grainTexture,bumpScale:.08,flatShading:false});
+                const rock=new THREE.Mesh(g,mat);rock.position.set(x,base+(opts.embed??-.18),z);rock.rotation.y=opts.angle||0;
+                rock.castShadow=true;rock.receiveShadow=true;featuredStrata.add(rock);
+                addSolidAt(x,z,Math.max(w,d)*.42);
                 return {x,z,y:base};
             }
 
@@ -1358,7 +1474,7 @@ addFracturedField(
                     const h=1.3+strataRand()*1.2;
                     const w=.18+strataRand()*.10;
                     const d=1.2+strataRand()*.6;
-                    const fin=new THREE.Mesh(new THREE.BoxGeometry(w,h,d), geoMats.dark[i%geoMats.dark.length]);
+                    const fin=new THREE.Mesh(irregularSlabGeometry(w,d,h,i*.7,12),geoMats.dark[i%geoMats.dark.length]);
                     fin.position.set(x,y+h*.45-0.05,z);
                     fin.rotation.set((strataRand()-.5)*.08,0.4+strataRand()*1.0,(strataRand()-.5)*.1);
                     fin.castShadow=true; fin.receiveShadow=true; featuredStrata.add(fin);
@@ -1370,7 +1486,15 @@ addFracturedField(
             function addRoundedBoulder(localX,localZ){
                 const x=strataBaseX+localX, z=strataBaseZ+localZ;
                 const y=surfaceHeight(x,z);
-                const boulder=new THREE.Mesh(new THREE.DodecahedronGeometry(1.25,1),geoMats.light[1]);
+                const boulderGeo=new THREE.DodecahedronGeometry(1.25,2);
+                const bp=boulderGeo.attributes.position;
+                for(let i=0;i<bp.count;i++){
+                    const x=bp.getX(i),y=bp.getY(i),z=bp.getZ(i);
+                    const f=.91+.08*Math.sin(x*5.1+z*3.8)+.06*Math.cos(z*8.3+y*4.5);
+                    bp.setXYZ(i,x*f,y*f,z*f);
+                }
+                boulderGeo.computeVertexNormals();
+                const boulder=new THREE.Mesh(boulderGeo,geoMats.light[1]);
                 boulder.position.set(x,y+1.05,z);
                 boulder.scale.set(1.7,1.25,1.45);
                 boulder.rotation.set(.22,.8,-.14);
@@ -1433,29 +1557,32 @@ addFracturedField(
             // V60: superficies SUPERIORES erosionadas para ver DESDE ARRIBA.
             // Mallas de pequeños triángulos rugosos, colocadas sobre el suelo real.
             function addRoughSurface(cx,cz,rx,rz,n,light=false){
-                const verts=[],indices=[],colors=[];
-                const shades=(light?['#d1bda4','#bda78d','#a68e79','#c8af94']:
-                    ['#8e7868','#75675c','#a08b76','#675c52']).map(c=>new THREE.Color(c));
-                const stride=n+1;
-                for(let j=0;j<=n;j++)for(let i=0;i<=n;i++){
-                    const u=(i/n-.5)*2,v=(j/n-.5)*2;
-                    const x=cx+u*rx,z=cz+v*rz;
-                    const edge=Math.max(0,1-Math.pow(Math.min(1,Math.hypot(u,v)),3));
-                    const grain=(Math.sin(i*4.7+j*2.1)+Math.cos(i*2.8-j*5.1))*0.095;
-                    const y=surfaceHeight(x,z)+.025+edge*(.19+grain);
-                    verts.push(x,y,z);
-                    const c=shades[(Math.floor(Math.abs(i*3+j*7+Math.sin(i+j)*5)))%shades.length];
-                    colors.push(c.r,c.g,c.b);
-                    if(i<n&&j<n){const q=j*stride+i;indices.push(q,q+stride,q+1,q+1,q+stride,q+stride+1);}
+                const verts=[],indices=[],colors=[],uv=[];
+                const angular=64,rings=20,baseColor=new THREE.Color(light?'#ad957b':'#8c7665'),seam=new THREE.Color('#5a4f44');
+                const phase=cx*.47+cz*.17;
+                function vertex(r,a){
+                    const perimeter=.90+.12*Math.sin(a*3+phase)+.065*Math.cos(a*7-phase)+.035*Math.sin(a*13);
+                    const x=cx+Math.cos(a)*rx*r*perimeter,z=cz+Math.sin(a)*rz*r*perimeter;
+                    const fade=Math.pow(Math.max(0,1-r),.7);
+                    const wav=.04*Math.sin(x*4.1+z*2.4)+.027*Math.cos(z*8.4+x*2.1);
+                    const crack=Math.pow(Math.max(0,Math.sin(x*3.7+z*.7+Math.sin(z*1.7)*.7)),24);
+                    const y=surfaceHeight(x,z)-.035+fade*(.18+wav-crack*.055);
+                    verts.push(x,y,z);uv.push((x-cx)/2,(z-cz)/2);
+                    const col=baseColor.clone().lerp(seam,crack*.38+.09*(.5+.5*Math.sin(x*3+z*5)));
+                    col.multiplyScalar(.92+.15*Math.sin(x*1.7+z*.8)**2);colors.push(col.r,col.g,col.b);
                 }
-                const g=new THREE.BufferGeometry();
-                g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
-                g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
-                g.setIndex(indices);g.computeVertexNormals();
-                const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,side:THREE.DoubleSide,flatShading:true}));
-                mesh.receiveShadow=true;
-                featuredStrata.add(mesh);
-                return {x:cx,z:cz};
+                vertex(0,0);
+                for(let k=1;k<=rings;k++)for(let j=0;j<angular;j++)vertex(k/rings,j*2*Math.PI/angular);
+                for(let j=0;j<angular;j++){
+                    const next=(j+1)%angular;indices.push(0,1+next,1+j);
+                    for(let k=1;k<rings;k++){
+                        const a=1+(k-1)*angular+j,b=1+(k-1)*angular+next,c=a+angular,d=b+angular;
+                        indices.push(a,b,c,b,d,c);
+                    }
+                }
+                const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);g.computeVertexNormals();
+                const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,map:grainTexture,bumpMap:grainTexture,bumpScale:.05,side:THREE.DoubleSide,flatShading:false}));
+                mesh.receiveShadow=true;featuredStrata.add(mesh);return {x:cx,z:cz};
             }
             const roughTopA=addRoughSurface(-32,-233,3.5,2.3,24,true);
             const roughTopB=addRoughSurface(-23,-240,3.4,2.4,24,false);
@@ -1484,13 +1611,13 @@ addFracturedField(
             };
             for(let ix=0;ix<6;ix++)for(let iz=0;iz<5;iz++){
                 const x=dragonCx-25+ix*8.3, z=dragonCz-18+iz*8.5;
-                const y=getTerrainHeight(x,z);
-                const s=.8+random()*.8;
+                const y=surfaceHeight(x,z);
+                const s=.26+random()*.12;
                 const patch=new THREE.Mesh(new THREE.CylinderGeometry(3.5,3.9,.09,7),hollowMat);
                 patch.position.set(x,y+.035,z);patch.scale.z=.9;patch.receiveShadow=true;scene.add(patch);
-                const a=new THREE.Vector3(x-3.5,y+s,z-3.5), b=new THREE.Vector3(x+3.5,getTerrainHeight(x+3.5,z+3.5)+s,z+3.5);
-                const c=new THREE.Vector3(x-3.2,getTerrainHeight(x-3.2,z+3.2)+s,z+3.2);
-                const d=new THREE.Vector3(x+3.2,getTerrainHeight(x+3.2,z-3.2)+s,z-3.2);
+                const a=new THREE.Vector3(x-3.5,y+s,z-3.5), b=new THREE.Vector3(x+3.5,surfaceHeight(x+3.5,z+3.5)+s,z+3.5);
+                const c=new THREE.Vector3(x-3.2,surfaceHeight(x-3.2,z+3.2)+s,z+3.2);
+                const d=new THREE.Vector3(x+3.2,surfaceHeight(x+3.2,z-3.2)+s,z-3.2);
                 lineBetween(a,b,.48,dragonMat);lineBetween(c,d,.34,dragonTop);
             }
             // Placas en la pendiente de subida, fuera de la trayectoria de ruedas.
@@ -1499,9 +1626,10 @@ addFracturedField(
                 if(Math.abs(x+53)<7)continue;
                 const size=.5+random()*2.6;
                 const b=new THREE.Mesh(new THREE.DodecahedronGeometry(1,0),j%3?dragonMat:dragonTop);
-                b.scale.set(size,.3+random()*.8,size*.8);b.position.set(x,getTerrainHeight(x,z)+.12,z);
+                b.scale.set(size,.3+random()*.8,size*.8);b.position.set(x,surfaceHeight(x,z)+.12,z);
                 b.receiveShadow=true;scene.add(b);
             }
+            buildRockIndex();
             // --- ITINERARIO Y BALIZAS ---
             const waypoints = [
                 { z: -130, x: 45, name: "Visitar a Curiosity en Gale", desc: "¡Encuentro junto a las faldas del Monte Sharp!", special: 'curiosity' },
@@ -1554,11 +1682,12 @@ addFracturedField(
             let tourElapsed = 0;
             let tourStage = -1;
             let tourArrivalAnnounced = -1;
-            let driveHeading=0, roverVelocity=0, visitPause=0, helpOverlayTimer=0, collisionHintCooldown=0;
+            let driveHeading=curiosity.rotation.y+Math.PI/2, roverVelocity=0, visitPause=0, helpOverlayTimer=0, collisionHintCooldown=0;
+            // Ajuste antes de que Ingenuity llegue: mismas ruedas y misma malla que al conducir.
+            for(let j=0;j<8;j++)updateRoverAttitude();
 			let distanciaConducida = 0;
             const DISTANCIA_PRACTICA = 45;
-            const roverWheels = [];
-            curiosity.traverse(o=>{if(o.isGroup && o.position.y>0.4 && o.position.y<1.4 && Math.abs(o.position.z)>1.3 && Math.abs(o.position.x)<2.2) roverWheels.push(o);});
+
             const tourProgress = document.getElementById('tour-progress');
             const tourStep = document.getElementById('tour-step');
             const tourChoice = document.getElementById('tour-choice');
@@ -1566,17 +1695,17 @@ addFracturedField(
             const routeHint=document.getElementById('route-hint');
             // Los cinco destinos permanecen donde estaban en la V29. El desplazamiento es manual.
             const tourStops = [
-                {name:'1/5 · Mirador del antiguo lago', x:34,z:-162, pause:10,
+                {name:'1/5 · Mirador del antiguo lago', x:34,z:-162, pause:5,
                  shot:'lake',
-                 text:'<b>Curiosity:</b> «Desde este borde se aprecia mejor el gran lago antiguo de Gale: la cuenca, las terrazas de orilla y los sedimentos del fondo».<br><b>Ingenuity:</b> «Voy a elevarme un poco para ofrecer una panorámica del antiguo lecho»'},
+                 text:'<b>Curiosity:</b> «Aquí estuvo el antiguo lago de Gale. Sus terrazas y sedimentos conservan su historia».'},
                 // V63: objetivo de la visita 2 junto al afloramiento (centro -31,-240),
                 // no en la antigua coordenada (-4,-222) que enviaba al jugador a la derecha.
-                {name:'2/5 · Rocas sedimentarias', x:-22,z:-231, pause:12,
+                {name:'2/5 · Rocas sedimentarias', x:-22,z:-231, pause:6,
                  shot:'layers',
-                 text:'<b>Curiosity:</b> «Aquí vemos un pequeño paisaje sedimentario: capas finas, superficies rugosas, lajas inclinadas y grava acumulada por la erosión».<br><b>Ingenuity:</b> «Vale la pena recorrerlo con la cámara como si fuera una galería geológica»'},
-                {name:'3/5 · Piel de dragón', x:13,z:-258, pause:7,
+                 text:'<b>Curiosity:</b> «Estas capas de roca y lajas muestran la acumulación de sedimentos y la erosión».'},
+                {name:'3/5 · Piel de dragón', x:13,z:-258, pause:5,
                  shot:'dragon',
-                 text:'<b>Curiosity:</b> «Estas crestas entrecruzadas se llaman boxwork. Los minerales endurecieron fracturas antiguas y la erosión descubrió su forma».<br><b>Ingenuity:</b> «¡Una telaraña de piedra!»'},
+                 text:'<b>Curiosity:</b> «La erosión dejó al descubierto estas crestas minerales entrecruzadas».'},
                 {name:'4/5 · Curiosity asciende', x:-43,z:-303, pause:11,
                  shot:'climb',
                  text:'<b>Ingenuity:</b> «¡Llegamos a la ladera!».<br><b>Curiosity:</b> «Las seis ruedas me permiten avanzar con cuidado por esta pendiente»'},
@@ -1643,10 +1772,19 @@ addFracturedField(
             // V51: navegación manual. El jugador siempre controla la dirección.
             // Mantenemos las colisiones de sólidos y el apoyo todoterreno de las ruedas.
             function terrainPassable(x,z,heading,distance){
-                // Ninguna roca provoca una frenada. Solo permanece el límite del mundo.
-                const nx=x+Math.sin(heading)*distance;
-                const nz=z+Math.cos(heading)*distance;
-                return Math.abs(nx)<438 && Math.abs(nz)<1448;
+                const nx=x+Math.sin(heading)*distance,nz=z+Math.cos(heading)*distance;
+                if(Math.abs(nx)>=438||Math.abs(nz)>=1448)return false;
+                if(Math.abs(distance)<.001)return true;
+                const fx=Math.sin(heading),fz=Math.cos(heading),dir=Math.sign(distance);
+                // Piedras pequeñas y medianas son transitables; una pared alta no lo es.
+                for(const lateral of [-2.15,0,2.15]){
+                    const px=nx+fx*dir*2.4+fz*lateral,pz=nz+fz*dir*2.4-fx*lateral;
+                    const oldX=x+fx*dir*2.4+fz*lateral,oldZ=z+fz*dir*2.4-fx*lateral;
+                    const rise=wheelGroundHeight(px,pz)-surfaceHeight(px,pz);
+                    const oldRise=wheelGroundHeight(oldX,oldZ)-surfaceHeight(oldX,oldZ);
+                    if(rise>2.8 && rise>oldRise+.12)return false;
+                }
+                return true;
             }
             function routeHintAtStage(stage){
                 if(stage===2) return 'TERCERA VISITA · Piel de dragón: manejá con W/S y A/D; seguí la flecha del indicador';
@@ -1679,11 +1817,11 @@ addFracturedField(
                     if (tourStage === 0) {
                         distanciaConducida += Math.abs(travel);
 }
-                        roverWheels.forEach(w=>w.rotation.z+=travel/0.85);
+                        roverWheels.forEach(w=>w.rotation.z+=travel/(.908*curiosity.scale.y));
                     } else {
                         roverVelocity=0;
                         if(collisionHintCooldown===0 && Math.abs(vDesired)>0){
-                            mostrarMensaje('Llegaste al límite de la zona explorada');
+                            mostrarMensaje('Obstáculo demasiado alto o límite del área: girá para continuar');
                             collisionHintCooldown=5;
                         }
                     }
@@ -1705,7 +1843,7 @@ addFracturedField(
                         tourArrivalAnnounced=tourStage;
                         // En la segunda visita, 5 segundos extra respecto a los 9 originales.
                         // El texto sigue visible mientras Curiosity vuelve a conducir.
-                        mostrarDialogo(stop.text,tourStage===0 ? 15000 : (tourStage===1 ? 14500 : (tourStage===2 ? 14000 : Math.max(7000,(stop.pause||12)*1000-1200))));
+                        mostrarDialogo(stop.text,tourStage<3 ? stop.pause*1000 : Math.max(7000,(stop.pause||12)*1000-1200));
                         mostrarMensaje('Parada científica: '+stop.name);
                     }
                 } else {
@@ -1713,7 +1851,7 @@ addFracturedField(
                     updateRoverAttitude();
                     visitPause=Math.max(0,visitPause-dt);
                     if(visitPause===0){
-                        const leavingSecondVisit = tourStage===0;
+                        const leavingSecondVisit = false;
                         if(!leavingSecondVisit) dialogoCaja.style.opacity=0;
                         if(tourStage===tourStops.length-1) startSharpEpilogue();
                         else {tourStage++;showTourStage(tourStage,leavingSecondVisit);
@@ -1736,8 +1874,8 @@ addFracturedField(
                 if(visitPause>0 && stop.shot==='lake'){
                     const total=stop.pause||7;
                     const elapsed=total-visitPause;
-                    const liftIn=Math.min(1, elapsed/2.0);
-                    const liftOut=Math.min(1, Math.max(0, (total-elapsed)/2.0));
+                    const liftIn=Math.min(1, elapsed/1.0);
+                    const liftOut=Math.min(1, Math.max(0, (total-elapsed)/1.0));
                     const liftShape=Math.min(liftIn, liftOut);
                     const lakePanX=curiosity.position.x + Math.sin(driveHeading)*12 + Math.cos(driveHeading)*2.4;
                     const lakePanZ=curiosity.position.z + Math.cos(driveHeading)*12 - Math.sin(driveHeading)*2.4;
@@ -1836,36 +1974,40 @@ addFracturedField(
             function endGuidedTour() {
                 climbBeacon.visible=false; tourMode='choice'; helpOverlayTimer=0; tourProgress.style.display='none';
                 tourChoice.classList.remove('hidden');
+                releaseMobileControls();
+                mobileControls.hidden=true;
+                statusScreen.style.display='none';
                 dialogoCaja.style.opacity=0;
                 objName.textContent='Visita científica completada';
                 objDist.textContent='5 de 5';
             }
-            document.getElementById('tour-explore').addEventListener('click',()=>{
-                tourChoice.classList.add('hidden');tourMode='free'; helpOverlayTimer=0;
-                state.targetY=state.y; cameraIntroTimer=0;
-                objName.textContent='Exploración libre de Gale';
-                mostrarMensaje('Vuelo libre · Seguí con E, WASD y Espacio');
-                statusScreen.style.display=state.motorOn?'none':'block';
-            });
+            function volverAlInicio() {
+                window.location.reload();
+            }
+            document.getElementById('tour-home').addEventListener('click',volverAlInicio);
             document.getElementById('tour-finish').addEventListener('click',()=>{
                 tourChoice.classList.add('hidden');tourMode='ended'; helpOverlayTimer=0;
+                releaseMobileControls();
+                mobileControls.hidden=true;
+                statusScreen.style.display='none';
+                state.motorOn=false;
+                state.speed=0;
+                roverVelocity=0;
+                state.playing=false;
                 tourEnd.classList.remove('hidden');
                 if(gainNode && audioCtx) gainNode.gain.setTargetAtTime(0,audioCtx.currentTime,.1);
-                mostrarMensaje('Misión científica completada');
             });
-            document.getElementById('tour-restart').addEventListener('click',()=>{
-                tourEnd.classList.add('hidden');tourMode='free';
-                statusScreen.style.display=state.motorOn?'none':'block';
-                mostrarMensaje('Exploración libre reanudada');
-            });
+            document.getElementById('tour-restart').addEventListener('click',volverAlInicio);
             const cameraDesired = new THREE.Vector3();
             const cameraTarget = new THREE.Vector3();
 
-            function mostrarMensaje(texto) {
+            let mensajeTimer=null;
+            function mostrarMensaje(texto, duracion=4000) {
                 const msgDiv = document.getElementById('msg-hito');
-                msgDiv.innerText = texto; 
+                if(mensajeTimer!==null) clearTimeout(mensajeTimer);
+                msgDiv.innerText = texto;
                 msgDiv.style.opacity = 1;
-                setTimeout(() => { msgDiv.style.opacity = 0; }, 4000);
+                mensajeTimer=setTimeout(() => { msgDiv.style.opacity = 0; mensajeTimer=null; }, duracion);
             }
 
             let dialogoTimer=null;
@@ -1880,7 +2022,7 @@ addFracturedField(
             }
 
             function toggleMotor() {
-                if(tourMode==='guided'||tourMode==='choice'||tourMode==='ended') return;
+                if(!state.playing||tourMode==='guided'||tourMode==='choice'||tourMode==='ended'||tourMode==='epilogue') return;
                 const groundY = getTerrainHeight(state.lateral, state.z);
                 if (state.y > groundY + 4) { mostrarMensaje("Aterrizá para apagar el motor."); return; }
                 
@@ -1896,6 +2038,9 @@ addFracturedField(
                     statusScreen.style.display = 'none';
                     const etiquetaInicial = document.querySelector('#mobile-controls .hint');
                     if (etiquetaInicial) etiquetaInicial.remove();
+                    if(tourMode==='approach' && !encuentroCuriosity) {
+                        mostrarMensaje('Volá hacia adelante y un poco a la derecha para encontrar a Curiosity.', 7000);
+                    }
                 } else {
                     motorSpan.style.color = '#ef476f'; 
                     motorSpan.innerText = 'APAGADO';
@@ -1903,11 +2048,13 @@ addFracturedField(
                     state.speed = 0;
                     if(audioCtx && gainNode) gainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1);
                     statusScreen.style.display = 'block'; 
-                    statusScreen.innerText = "Presioná MOTOR para encender";
+                    statusScreen.innerText = "ENCENDER MOTOR";
                 }
             }
 
+            statusScreen.addEventListener('click', toggleMotor);
             window.addEventListener('keydown', e => { 
+                if(e.code==='Space' && e.target instanceof HTMLButtonElement) return;
                 state.keys[e.code] = true; 
                 if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','KeyW','KeyS','KeyA','KeyD'].includes(e.code)) e.preventDefault(); 
                 if(e.code === 'KeyE' && !e.repeat) toggleMotor();
@@ -2074,7 +2221,9 @@ addFracturedField(
                     } else {
                         brazoGrupo.rotation.z = 0;
                     }
-                    curCabeza.rotation.y = Math.sin(tiempoEncuentro * 2) * 0.35;
+                    // Saludo breve con las cámaras solidarias; durante la marcha mira al frente.
+                    const yawCabeza = (tiempoEncuentro < 4 && tourMode==='approach') ? Math.sin(tiempoEncuentro * 2) * .35 : 0;
+                    cabezaPivot.rotation.y += (Math.PI/2 + yawCabeza - cabezaPivot.rotation.y)*(1-Math.exp(-8*dt));
                 }
 
                 // Inspección cinematográfica optativa del rover; C vuelve al vuelo.
@@ -2122,36 +2271,21 @@ addFracturedField(
                         const elapsed=total-visitPause;
                         // Primeros segundos: ambos en cuadro. Luego: plano del hallazgo. Final: regreso a ambos.
                         if(stop.shot==='lake'){
-                            if(elapsed>1.0 && elapsed<2.8){
-                                cameraDesired.set(roverPos.x+14,roverPos.y+8,roverPos.z+18);
-                                cameraTarget.set(8,getTerrainHeight(8,-206)-1.6,-206);
-                            }
-                            if(elapsed>2.8 && elapsed<5.5){
+                            if(elapsed<2.4){
                                 cameraDesired.set(28,getTerrainHeight(28,-154)+17,-154);
-                                cameraTarget.set(state.lateral,state.y-1.5,state.z-6);
-                            }
-                            if(elapsed>5.5 && elapsed<6.7){
-                                cameraDesired.set(26,getTerrainHeight(26,-156)+15,-156);
-                                cameraTarget.set(8,getTerrainHeight(8,-214)-2.0,-214);
+                                cameraTarget.set(8,getTerrainHeight(8,-206)-1.6,-206);
+                            }else{
+                                cameraDesired.set(30,getTerrainHeight(30,-162)+10,-162);
+                                cameraTarget.set(8,getTerrainHeight(8,-210)-1.3,-210);
                             }
                         }else if(stop.shot==='layers'){
-                            // Cuatro vistas oblicuas DESDE ARRIBA: superficies y rugosidad,
-                            // no primeros planos de paredes laterales ni cantos rectos.
-                            const t=elapsed/(stop.pause||12);
-                            const views=[
-                                {p:roughTopA,dx:5,dz:4,h:9,look:0.12},
-                                {p:roughTopB,dx:-4,dz:3,h:7,look:0.18},
-                                {p:roughTopC,dx:3,dz:-5,h:8,look:0.12},
-                                {p:layerShotA,dx:4,dz:3,h:10,look:1.2}
-                            ];
-                            const v=views[Math.min(3,Math.floor(t*4))];
+                            // Dos planos legibles durante seis segundos, sin barridos apresurados.
+                            const v=elapsed<3 ? {p:roughTopA,dx:5,dz:4,h:9,look:.12} : {p:layerShotA,dx:4,dz:3,h:10,look:1.2};
                             cameraDesired.set(v.p.x+v.dx,surfaceHeight(v.p.x+v.dx,v.p.z+v.dz)+v.h,v.p.z+v.dz);
                             cameraTarget.set(v.p.x,surfaceHeight(v.p.x,v.p.z)+v.look,v.p.z);
                         }else if(stop.shot==='dragon'){
-                            if(elapsed>3 && elapsed<10){
-                                cameraDesired.set(roverPos.x+9,roverPos.y+7.5,roverPos.z+11);
-                                cameraTarget.set(-25,getTerrainHeight(-25,-264)+1.8,-264);
-                            }
+                            cameraDesired.set(-19,surfaceHeight(-19,-251)+13,-251);
+                            cameraTarget.set(-30,surfaceHeight(-30,-265)+.8,-265);
                         }else if(stop.shot==='climb'){
                             // Mostrar la ladera hacia la que se conduce, no una planicie atrás.
                             if(elapsed<3){
@@ -2170,16 +2304,6 @@ addFracturedField(
                                 cameraTarget.set(sharpX,getTerrainHeight(sharpX,sharpZ)+85,sharpZ);
                             }
                         }
-                        // V34: primeros planos deliberados de geometría existente, no fotos pegadas.
-                        // Aproximaciones breves; la cámara regresa a ambos robots tras la observación.
-                        if(elapsed>4.0 && elapsed<5.6 && stop.shot==='lake'){
-                            cameraDesired.set(30,getTerrainHeight(30,-162)+10,-162);
-                            cameraTarget.set(8,getTerrainHeight(8,-210)-1.3,-210);
-                        }
-                        if(elapsed>5 && elapsed<9 && stop.shot==='dragon'){
-                            cameraDesired.set(12,getTerrainHeight(12,-254)+9,-254);
-                            cameraTarget.set(-25,getTerrainHeight(-25,-265)+1.0,-265);
-                        }
                     }
                 } else if(inspectCuriosity) {
                     const t=now*.00022;
@@ -2194,8 +2318,8 @@ addFracturedField(
                     cameraDesired.set(state.lateral+10,state.y+9,state.z+24);
                     cameraTarget.set(state.lateral,state.y-2,state.z-65);
                 }
-                const quickStrataCamera=(tourMode==='guided' && tourStage===1 && visitPause>0);
-                const cameraBlend=1-Math.exp(-(quickStrataCamera?2.5:(tourMode==='guided'?1.8:2.9))*dt);
+                const quickStrataCamera=(tourMode==='guided' && tourStage<3 && visitPause>0);
+                const cameraBlend=1-Math.exp(-(quickStrataCamera?4.2:(tourMode==='guided'?1.8:2.9))*dt);
                 camera.position.lerp(cameraDesired,cameraBlend);
                 if (!animate.lookTarget) animate.lookTarget=cameraTarget.clone();
                 animate.lookTarget.lerp(cameraTarget,cameraBlend);
